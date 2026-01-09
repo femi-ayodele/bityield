@@ -113,7 +113,7 @@
 ;; Events
 (define-trait event-trait
   (
-    (emit-event (string-ascii 64) (string-ascii 256) ) (response bool uint)
+    (emit-event ((string-ascii 64) (string-ascii 256)) (response bool uint))
   )
 )
 
@@ -232,7 +232,7 @@
         allocation: allocation,
         is-active: true,
         total-assets-ustx: u0,
-        creation-height: block-height
+        creation-height: stacks-block-height
       }
     )
     (var-set next-vault-id (+ vault-id u1))
@@ -266,41 +266,43 @@
       (user-position (default-to 
                        {
                          amount-ustx: u0,
-                         entry-height: block-height,
-                         last-rebalance-height: block-height,
+                         entry-height: stacks-block-height,
+                         last-rebalance-height: stacks-block-height,
                          earnings-ustx: u0,
                          strategy-params: none
                        }
                        (map-get? user-vault-positions { user: tx-sender, vault-id: vault-id })))
     )
     ;; Validate
-    (asserts! (get is-active vault) ERR-VAULT-NOT-FOUND)
-    (asserts! (> amount-ustx u0) ERR-INVALID-AMOUNT)
-    
-    ;; Transfer STX to contract
-    (try! (stx-transfer? amount-ustx tx-sender (as-contract tx-sender)))
-    
-    ;; Update user position
-    (map-set user-vault-positions
-      { user: tx-sender, vault-id: vault-id }
-      (merge user-position { 
-        amount-ustx: (+ (get amount-ustx user-position) amount-ustx),
-        last-rebalance-height: block-height
-      })
+    (begin
+      (asserts! (get is-active vault) ERR-VAULT-NOT-FOUND)
+      (asserts! (> amount-ustx u0) ERR-INVALID-AMOUNT)
+      
+      ;; Transfer STX to contract
+      (try! (stx-transfer? amount-ustx tx-sender (as-contract tx-sender)))
+      
+      ;; Update user position
+      (map-set user-vault-positions
+        { user: tx-sender, vault-id: vault-id }
+        (merge user-position { 
+          amount-ustx: (+ (get amount-ustx user-position) amount-ustx),
+          last-rebalance-height: stacks-block-height
+        })
+      )
+      
+      ;; Update vault total assets
+      (map-set vaults
+        { vault-id: vault-id }
+        (merge vault { 
+          total-assets-ustx: (+ (get total-assets-ustx vault) amount-ustx) 
+        })
+      )
+      
+      ;; Allocate funds according to vault strategy
+      (try! (allocate-funds vault-id tx-sender amount-ustx))
+      
+      (ok true)
     )
-    
-    ;; Update vault total assets
-    (map-set vaults
-      { vault-id: vault-id }
-      (merge vault { 
-        total-assets-ustx: (+ (get total-assets-ustx vault) amount-ustx) 
-      })
-    )
-    
-    ;; Allocate funds according to vault strategy
-    (try! (allocate-funds vault-id tx-sender amount-ustx))
-    
-    (ok true)
   )
 )
 
@@ -312,32 +314,34 @@
       (user-position (unwrap! (map-get? user-vault-positions { user: tx-sender, vault-id: vault-id }) ERR-POSITION-NOT-FOUND))
     )
     ;; Validate
-    (asserts! (get is-active vault) ERR-VAULT-NOT-FOUND)
-    (asserts! (>= (get amount-ustx user-position) amount-ustx) ERR-INSUFFICIENT-FUNDS)
-    
-    ;; Withdraw from protocols according to allocation
-    (try! (deallocate-funds vault-id tx-sender amount-ustx))
-    
-    ;; Update user position
-    (map-set user-vault-positions
-      { user: tx-sender, vault-id: vault-id }
-      (merge user-position { 
-        amount-ustx: (- (get amount-ustx user-position) amount-ustx)
-      })
+    (begin
+      (asserts! (get is-active vault) ERR-VAULT-NOT-FOUND)
+      (asserts! (>= (get amount-ustx user-position) amount-ustx) ERR-INSUFFICIENT-FUNDS)
+      
+      ;; Withdraw from protocols according to allocation
+      (try! (deallocate-funds vault-id tx-sender amount-ustx))
+      
+      ;; Update user position
+      (map-set user-vault-positions
+        { user: tx-sender, vault-id: vault-id }
+        (merge user-position { 
+          amount-ustx: (- (get amount-ustx user-position) amount-ustx)
+        })
+      )
+      
+      ;; Update vault total assets
+      (map-set vaults
+        { vault-id: vault-id }
+        (merge vault { 
+          total-assets-ustx: (- (get total-assets-ustx vault) amount-ustx) 
+        })
+      )
+      
+      ;; Transfer STX to user
+      (as-contract (try! (stx-transfer? amount-ustx tx-sender tx-sender)))
+      
+      (ok true)
     )
-    
-    ;; Update vault total assets
-    (map-set vaults
-      { vault-id: vault-id }
-      (merge vault { 
-        total-assets-ustx: (- (get total-assets-ustx vault) amount-ustx) 
-      })
-    )
-    
-    ;; Transfer STX to user
-    (as-contract (stx-transfer? amount-ustx tx-sender tx-sender))
-    
-    (ok true)
   )
 )
 
@@ -369,15 +373,19 @@
     ;; Call the appropriate protocol adapter function
     ;; This is a simplified implementation - actual implementation would
     ;; call protocol-specific adapter contracts
-    (mock-protocol-deposit protocol-id amount-to-allocate)
-    total-amount-ustx
+    (begin
+      (mock-protocol-deposit protocol-id amount-to-allocate)
+      total-amount-ustx
+    )
   )
 )
 
 ;; Mock function for protocol deposit (would be replaced with actual protocol calls)
 (define-private (mock-protocol-deposit (protocol-id uint) (amount-ustx uint))
-  (print {action: "deposit", protocol-id: protocol-id, amount: amount-ustx})
-  true
+  (begin
+    (print {action: "deposit", protocol-id: protocol-id, amount: amount-ustx})
+    true
+  )
 )
 
 ;; Deallocate funds from protocols (for withdrawal)
@@ -406,15 +414,19 @@
       (amount-to-withdraw (/ (* total-amount-ustx percentage) u100))
     )
     ;; Call the appropriate protocol adapter function
-    (mock-protocol-withdraw protocol-id amount-to-withdraw)
-    total-amount-ustx
+    (begin
+      (mock-protocol-withdraw protocol-id amount-to-withdraw)
+      total-amount-ustx
+    )
   )
 )
 
 ;; Mock function for protocol withdrawal (would be replaced with actual protocol calls)
 (define-private (mock-protocol-withdraw (protocol-id uint) (amount-ustx uint))
-  (print {action: "withdraw", protocol-id: protocol-id, amount: amount-ustx})
-  true
+  (begin
+    (print {action: "withdraw", protocol-id: protocol-id, amount: amount-ustx})
+    true
+  )
 )
 
 ;; Risk Management Functions
@@ -529,7 +541,7 @@
         borrowed-assets: borrowed-assets,
         liquidity-positions: liquidity-positions,
         staked-positions: staked-positions,
-        last-updated-height: block-height
+        last-updated-height: stacks-block-height
       }
     )
     
